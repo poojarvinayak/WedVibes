@@ -92,7 +92,7 @@ export function MediaForm({ weddingId }: { weddingId: string }) {
         </select>
       </div>
       <input name="altText" maxLength={500} placeholder="Description (for accessibility)" className={inputClass} />
-      <p className="text-xs text-muted-foreground">Photos up to 5 MB; music (MP3, M4A, OGG) up to 15 MB.</p>
+      <p className="text-xs text-muted-foreground">Photos up to 25 MB; music (MP3, M4A, OGG) up to 15 MB.</p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
