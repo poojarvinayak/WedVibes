@@ -1,25 +1,88 @@
 "use client";
 
-import { useActionState } from "react";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import type { EditState } from "./actions";
-import { uploadMedia } from "./media-actions";
+import { createClient } from "@/lib/supabase/client";
+import { finalizeUpload, prepareUpload } from "./media-actions";
 
-const initialState: EditState = {};
 const inputClass =
   "w-full rounded-lg border border-border bg-background px-3 py-2 font-normal";
 
 export function MediaForm({ weddingId }: { weddingId: string }) {
-  const [state, formAction, pending] = useActionState(
-    uploadMedia.bind(null, weddingId),
-    initialState,
-  );
+  const router = useRouter();
+  const formRef = useRef<HTMLFormElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState(false);
+
+  async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const file = data.get("file");
+    const purpose = String(data.get("purpose") ?? "");
+    const altText = String(data.get("altText") ?? "");
+    if (!(file instanceof File) || file.size === 0) {
+      setError("Choose a file.");
+      return;
+    }
+
+    setPending(true);
+    setError(undefined);
+    setSaved(false);
+    try {
+      const prepared = await prepareUpload(weddingId, {
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        purpose,
+      });
+      if ("error" in prepared) {
+        setError(prepared.error);
+        return;
+      }
+
+      const { error: uploadError } = await createClient()
+        .storage.from("wedding-media")
+        .uploadToSignedUrl(prepared.path, prepared.token, file, {
+          contentType: prepared.contentType,
+        });
+      if (uploadError) {
+        setError("Upload failed. Please check your connection and try again.");
+        return;
+      }
+
+      const result = await finalizeUpload(weddingId, {
+        path: prepared.path,
+        purpose,
+        altText,
+      });
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      setSaved(true);
+      formRef.current?.reset();
+      router.refresh();
+    } catch {
+      setError("Upload failed. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
-    <form action={formAction} className="space-y-3 rounded-lg border border-border p-4">
+    <form ref={formRef} onSubmit={onSubmit} className="space-y-3 rounded-lg border border-border p-4">
       <h3 className="font-medium">Upload a photo or music</h3>
       <div className="grid gap-3 sm:grid-cols-2">
-        <input name="file" type="file" required accept="image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,audio/ogg" className={inputClass} />
+        <input
+          name="file"
+          type="file"
+          required
+          accept="image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,audio/ogg,.mp3,.m4a,.ogg,.jpg,.jpeg,.png,.webp"
+          className={inputClass}
+        />
         <select name="purpose" required className={inputClass}>
           <option value="gallery">Gallery photo</option>
           <option value="cover">Cover image (replaces current)</option>
@@ -27,12 +90,13 @@ export function MediaForm({ weddingId }: { weddingId: string }) {
         </select>
       </div>
       <input name="altText" maxLength={500} placeholder="Description (for accessibility)" className={inputClass} />
-      {state.error && (
+      <p className="text-xs text-muted-foreground">Photos up to 5 MB; music (MP3, M4A, OGG) up to 15 MB.</p>
+      {error && (
         <p role="alert" className="text-sm text-destructive">
-          {state.error}
+          {error}
         </p>
       )}
-      {state.saved && (
+      {saved && (
         <p role="status" className="text-sm text-muted-foreground">
           Uploaded.
         </p>

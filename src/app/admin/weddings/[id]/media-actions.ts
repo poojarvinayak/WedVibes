@@ -5,8 +5,36 @@ import { requireAdmin } from "@/lib/auth/admin";
 import type { EditState } from "./actions";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const BUCKET = "wedding-media";
+
+// Browsers and OSes report audio types inconsistently, so fall back to the extension.
+const TYPE_ALIASES: Record<string, string> = {
+  "audio/mp3": "audio/mpeg",
+  "audio/x-mpeg": "audio/mpeg",
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/aac": "audio/mp4",
+  "application/ogg": "audio/ogg",
+  "image/jpg": "image/jpeg",
+};
+const EXTENSION_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+};
+
+function resolveType(name: string, declared: string) {
+  const type = TYPE_ALIASES[declared] ?? declared;
+  if (TYPES[type]) return type;
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return EXTENSION_TYPES[ext] ?? null;
+}
 
 const TYPES: Record<string, { extension: string; mediaType: "image" | "audio" }> = {
   "image/jpeg": { extension: "jpg", mediaType: "image" },
@@ -42,42 +70,83 @@ function matchesSignature(bytes: Uint8Array, type: string) {
   }
 }
 
-export async function uploadMedia(
+const PATH_PATTERN = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp|mp3|m4a|ogg)$/i;
+
+type PrepareResult =
+  | { error: string }
+  | { path: string; token: string; contentType: string };
+
+// Step 1: validate the request and hand the browser a one-time upload token, so
+// large files go straight to storage instead of through the server action.
+export async function prepareUpload(
   weddingId: string,
-  _prev: EditState,
-  formData: FormData,
-): Promise<EditState> {
+  input: { name: string; type: string; size: number; purpose: string },
+): Promise<PrepareResult> {
   const { supabase } = await requireAdmin();
   if (!UUID.test(weddingId)) return { error: "Invalid wedding." };
-
-  const file = formData.get("file");
-  const purpose = String(formData.get("purpose") ?? "");
-  const altText = String(formData.get("altText") ?? "").trim();
-
-  if (!["cover", "gallery", "background_audio"].includes(purpose)) {
+  if (!["cover", "gallery", "background_audio"].includes(input.purpose)) {
     return { error: "Choose where the file is used." };
   }
-  if (!(file instanceof File) || file.size === 0) {
-    return { error: "Choose a file." };
+  const type = resolveType(String(input.name), String(input.type));
+  const kind = type ? TYPES[type] : undefined;
+  if (!type || !kind) {
+    return { error: "Use a JPEG, PNG or WebP image, or an MP3, M4A or OGG audio file." };
   }
-  const kind = TYPES[file.type];
-  if (!kind) return { error: "Use a JPEG, PNG or WebP image, or an MP3, M4A or OGG audio file." };
-  if ((purpose === "background_audio") !== (kind.mediaType === "audio")) {
+  if ((input.purpose === "background_audio") !== (kind.mediaType === "audio")) {
     return { error: "Music must be an audio file; photos must be images." };
   }
-  if (file.size > MAX_BYTES) return { error: "Files must be 5 MB or smaller." };
-  if (altText.length > 500) return { error: "Description is too long." };
-
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (!matchesSignature(bytes, file.type)) {
-    return { error: "That file doesn't match its type." };
+  const limit = kind.mediaType === "audio" ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
+  if (!(input.size > 0)) return { error: "Choose a file." };
+  if (input.size > limit) {
+    return { error: `${kind.mediaType === "audio" ? "Music" : "Photos"} must be ${limit / 1024 / 1024} MB or smaller.` };
   }
 
   const path = `${weddingId}/${crypto.randomUUID()}.${kind.extension}`;
-  const { error: uploadError } = await supabase.storage
-    .from(BUCKET)
-    .upload(path, bytes, { contentType: file.type, upsert: false });
-  if (uploadError) return { error: "Upload failed. Please try again." };
+  const { data, error } = await supabase.storage.from(BUCKET).createSignedUploadUrl(path);
+  if (error || !data) return { error: "Could not start the upload. Please try again." };
+  return { path, token: data.token, contentType: type };
+}
+
+// Step 2: after the browser upload, verify the stored file and record it.
+export async function finalizeUpload(
+  weddingId: string,
+  input: { path: string; purpose: string; altText: string },
+): Promise<EditState> {
+  const { supabase } = await requireAdmin();
+  if (!UUID.test(weddingId)) return { error: "Invalid wedding." };
+  const { path, purpose } = input;
+  const altText = input.altText.trim();
+  if (
+    !PATH_PATTERN.test(path) ||
+    !path.startsWith(`${weddingId}/`) ||
+    !["cover", "gallery", "background_audio"].includes(purpose)
+  ) {
+    return { error: "Invalid upload." };
+  }
+  if (altText.length > 500) return { error: "Description is too long." };
+
+  const discard = async (message: string): Promise<EditState> => {
+    await supabase.storage.from(BUCKET).remove([path]);
+    return { error: message };
+  };
+
+  const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(path, 60);
+  if (!signed) return { error: "Upload failed. Please try again." };
+  const head = await fetch(signed.signedUrl, { headers: { Range: "bytes=0-11" } });
+  if (!head.ok) return { error: "Upload failed. Please try again." };
+
+  const extension = path.split(".").pop()!.toLowerCase();
+  const type = EXTENSION_TYPES[extension];
+  const kind = TYPES[type];
+  const bytes = new Uint8Array(await head.arrayBuffer());
+  const total = Number(head.headers.get("content-range")?.split("/")[1] ?? bytes.length);
+  const limit = kind.mediaType === "audio" ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
+
+  if ((purpose === "background_audio") !== (kind.mediaType === "audio")) {
+    return discard("Music must be an audio file; photos must be images.");
+  }
+  if (total > limit) return discard("That file is too large.");
+  if (!matchesSignature(bytes, type)) return discard("That file doesn't match its type.");
 
   const { count } = await supabase
     .from("media_assets")
@@ -90,17 +159,14 @@ export async function uploadMedia(
     storage_path: path,
     media_type: kind.mediaType,
     purpose,
-    content_type: file.type,
-    size_bytes: file.size,
+    content_type: type,
+    size_bytes: total,
     alt_text: altText || null,
     sort_order: count ?? 0,
     is_public: true,
   });
 
-  if (insertError) {
-    await supabase.storage.from(BUCKET).remove([path]);
-    return { error: "Could not save the file. Please try again." };
-  }
+  if (insertError) return discard("Could not save the file. Please try again.");
 
   if (SINGLE_PURPOSES.includes(purpose)) {
     const { data: older } = await supabase
