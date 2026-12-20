@@ -120,6 +120,19 @@ function calendarUrl(e: {
   return `https://calendar.google.com/calendar/render?${params}`;
 }
 
+function PhotoFrame({ url, alt, tilt }: { url: string; alt: string; tilt: number }) {
+  return (
+    <figure className="inv-photo" style={{ "--tilt": `${tilt}deg` } as React.CSSProperties}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={url} alt={alt} loading="lazy" />
+      <i />
+      <i />
+      <i />
+      <i />
+    </figure>
+  );
+}
+
 async function Invitation({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const wedding = await loadWedding(slug);
@@ -153,6 +166,9 @@ async function Invitation({ params }: { params: Promise<{ slug: string }> }) {
   const cover = wedding.media.find((m) => m.purpose === "cover");
   const gallery = wedding.media.filter((m) => m.purpose === "gallery");
   const music = wedding.media.find((m) => m.purpose === "background_audio");
+  // First photos are framed beside the couple; the next pair criss-crosses before the RSVP.
+  const framed = show("gallery") ? gallery.slice(0, 2) : [];
+  const moments = gallery.slice(2, 4);
   const firstEvent = events[0];
 
   const art = { primary, accent };
@@ -186,6 +202,13 @@ async function Invitation({ params }: { params: Promise<{ slug: string }> }) {
         <i />
         <i />
       </div>
+      {style.petals && (
+        <div className="inv-petals" data-kind={style.petals} aria-hidden>
+          {Array.from({ length: 14 }, (_, i) => (
+            <span key={i} style={{ "--i": i } as React.CSSProperties} />
+          ))}
+        </div>
+      )}
 
       <InviteShell
         musicUrl={music?.url}
@@ -245,21 +268,35 @@ async function Invitation({ params }: { params: Promise<{ slug: string }> }) {
           )}
 
           {show("couple") &&
-            (couple.bride_description || couple.groom_description) && (
-              <Reveal className="inv-section grid gap-8 sm:grid-cols-2">
+            (couple.bride_description || couple.groom_description || framed.length > 0) && (
+              <section className="inv-section space-y-10">
                 {[
-                  [couple.bride_name, couple.bride_description],
-                  [couple.groom_name, couple.groom_description],
-                ].map(
-                  ([name, description]) =>
-                    description && (
-                      <div key={name} className="space-y-2">
-                        <h2 className={`inv-script text-4xl text-(--inv-head)`}>{name}</h2>
-                        <p className={`whitespace-pre-line ${muted}`}>{description}</p>
+                  [couple.bride_name, couple.bride_description, framed[0]],
+                  [couple.groom_name, couple.groom_description, framed[1]],
+                ].map(([name, description, photo], i) => {
+                  const p = photo as (typeof framed)[number] | undefined;
+                  if (!description && !p) return null;
+                  return (
+                    <Reveal key={name as string}>
+                      <div className="inv-person" data-flip={i === 1} data-solo={!p}>
+                        <div className="space-y-2">
+                          <h2 className="inv-script text-4xl text-(--inv-head)">{name as string}</h2>
+                          {description && (
+                            <p className={`whitespace-pre-line ${muted}`}>{description as string}</p>
+                          )}
+                        </div>
+                        {p && (
+                          <PhotoFrame
+                            url={p.url}
+                            alt={p.alt_text ?? ""}
+                            tilt={i === 0 ? 3 : -3}
+                          />
+                        )}
                       </div>
-                    ),
-                )}
-              </Reveal>
+                    </Reveal>
+                  );
+                })}
+              </section>
             )}
 
           {show("family") && hasFamily && (
@@ -365,6 +402,23 @@ async function Invitation({ params }: { params: Promise<{ slug: string }> }) {
                 );
               })}
             </section>
+          )}
+
+          {show("gallery") && moments.length > 0 && (
+            <Reveal className={section}>
+              <Divider accent={accent} className="mx-auto w-40" />
+              <h2 className={h2}>Moments</h2>
+              <div className="inv-cross" data-count={moments.length}>
+                {moments.map((m, i) => (
+                  <PhotoFrame
+                    key={m.id}
+                    url={m.url}
+                    alt={m.alt_text ?? ""}
+                    tilt={i % 2 === 0 ? -4 : 4}
+                  />
+                ))}
+              </div>
+            </Reveal>
           )}
 
           {show("rsvp") && (
