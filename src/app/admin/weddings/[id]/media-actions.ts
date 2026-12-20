@@ -17,6 +17,7 @@ const TYPE_ALIASES: Record<string, string> = {
   "audio/m4a": "audio/mp4",
   "audio/aac": "audio/mp4",
   "application/ogg": "audio/ogg",
+  "video/mpeg": "audio/mpeg",
   "image/jpg": "image/jpeg",
 };
 const EXTENSION_TYPES: Record<string, string> = {
@@ -25,6 +26,8 @@ const EXTENSION_TYPES: Record<string, string> = {
   png: "image/png",
   webp: "image/webp",
   mp3: "audio/mpeg",
+  mpeg: "audio/mpeg",
+  mpga: "audio/mpeg",
   m4a: "audio/mp4",
   ogg: "audio/ogg",
 };
@@ -59,8 +62,14 @@ function matchesSignature(bytes: Uint8Array, type: string) {
       return startsWith([0x89, 0x50, 0x4e, 0x47]);
     case "image/webp":
       return startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8);
-    case "audio/mpeg":
-      return startsWith([0x49, 0x44, 0x33]) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0);
+    case "audio/mpeg": {
+      // Real-world MP3s may have padding before the first frame; scan for ID3 or a frame sync.
+      if (startsWith([0x49, 0x44, 0x33])) return true;
+      for (let i = 0; i < bytes.length - 1; i++) {
+        if (bytes[i] === 0xff && (bytes[i + 1] & 0xe0) === 0xe0) return true;
+      }
+      return false;
+    }
     case "audio/mp4":
       return startsWith([0x66, 0x74, 0x79, 0x70], 4);
     case "audio/ogg":
@@ -132,7 +141,7 @@ export async function finalizeUpload(
 
   const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(path, 60);
   if (!signed) return { error: "Upload failed. Please try again." };
-  const head = await fetch(signed.signedUrl, { headers: { Range: "bytes=0-11" } });
+  const head = await fetch(signed.signedUrl, { headers: { Range: "bytes=0-4095" } });
   if (!head.ok) return { error: "Upload failed. Please try again." };
 
   const extension = path.split(".").pop()!.toLowerCase();

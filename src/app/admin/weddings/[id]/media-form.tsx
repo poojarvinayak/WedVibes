@@ -49,7 +49,7 @@ export function MediaForm({ weddingId }: { weddingId: string }) {
           contentType: prepared.contentType,
         });
       if (uploadError) {
-        setError("Upload failed. Please check your connection and try again.");
+        setError(`Upload failed (${uploadError.message}). Please check your connection and try again.`);
         return;
       }
 
@@ -80,7 +80,7 @@ export function MediaForm({ weddingId }: { weddingId: string }) {
           name="file"
           type="file"
           required
-          accept="image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,audio/ogg,.mp3,.m4a,.ogg,.jpg,.jpeg,.png,.webp"
+          accept="image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,audio/ogg,.mp3,.mpeg,.mpga,.m4a,.ogg,.jpg,.jpeg,.png,.webp"
           className={inputClass}
         />
         <select name="purpose" required className={inputClass}>
