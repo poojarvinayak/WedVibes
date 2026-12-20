@@ -43,9 +43,11 @@ export function MediaForm({ weddingId }: { weddingId: string }) {
         return;
       }
 
+      // Storage reads the type from the File itself, so re-wrap it with the validated type.
+      const body = new File([file], file.name, { type: prepared.contentType });
       const { error: uploadError } = await createClient()
         .storage.from("wedding-media")
-        .uploadToSignedUrl(prepared.path, prepared.token, file, {
+        .uploadToSignedUrl(prepared.path, prepared.token, body, {
           contentType: prepared.contentType,
         });
       if (uploadError) {
