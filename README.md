@@ -1,6 +1,5 @@
 # WedVibe
 
-> Handoff for developers and AI agents: see [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md).
 
 WedVibe is a multi-customer wedding invitation website platform. The initial
 release is designed around one master administrator creating independent
